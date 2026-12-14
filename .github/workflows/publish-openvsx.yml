@@ -30,6 +30,9 @@ jobs:
     environment: publish
     permissions:
       contents: read
+      # ovsx exchanges this job's OIDC token for a short-lived Open VSX publishing token
+      # (--trusted-publishing below) -- without this, there is no token to exchange.
+      id-token: write
     strategy:
       matrix:
         target: [darwin-arm64, darwin-x64, linux-arm64, linux-x64, win32-x64]
@@ -127,13 +130,34 @@ jobs:
           fi
           echo "::notice::SHA-256 verified for $TARGET: $ACTUAL_SHA"
 
-      # Publish via IDEE composite action - includes audit logging, token masking, validation
       - name: Publish to Open VSX Registry
-        uses: salesforcecli/github-workflows/.github/actions/vscode/publish-vsix@029fab157f4fa95497bff43f70c2faaf3f0fcf41 # PR #158 merge
-        with:
-          vsix-path: ${{ steps.download.outputs.vsix }}
-          publish-tool: ovsx
-          pre-release: 'false'
-          dry-run: ${{ github.event.inputs.dry-run || 'false' }}
         env:
-          OVSX_PAT: ${{ secrets.IDEE_OVSX_PAT }}
+          VSIX: ${{ steps.download.outputs.vsix }}
+          DRY_RUN: ${{ github.event.inputs.dry-run || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$VSIX" ]; then
+            echo "::error::VSIX file not found at $VSIX"
+            exit 1
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "::notice::DRY RUN — would ovsx publish $VSIX --trusted-publishing --skip-duplicate"
+            exit 0
+          fi
+
+          attempt=1
+          max_attempts=3
+          while true; do
+            echo "::notice::ovsx publish attempt ${attempt}/${max_attempts} for ${{ matrix.target }}"
+            if npx ovsx publish "$VSIX" --trusted-publishing --skip-duplicate; then
+              echo "::notice::Published ${{ matrix.target }} to Open VSX Registry"
+              exit 0
+            fi
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              echo "::error::ovsx publish failed after ${max_attempts} attempts"
+              exit 1
+            fi
+            echo "::warning::ovsx publish failed; waiting 60s before retry"
+            sleep 60
+            attempt=$((attempt + 1))
+          done

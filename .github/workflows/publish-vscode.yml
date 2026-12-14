@@ -32,6 +32,8 @@ jobs:
     environment: publish # Manual approval gate
     permissions:
       contents: read
+      # vsce exchanges this job's OIDC token for a Marketplace publishing token (--oidc below).
+      id-token: write
     strategy:
       matrix:
         target: [darwin-arm64, darwin-x64, linux-arm64, linux-x64, win32-x64]
@@ -134,7 +136,6 @@ jobs:
 
       - name: Publish to VS Code Marketplace
         env:
-          VSCE_PERSONAL_ACCESS_TOKEN: ${{ secrets.VSCE_PERSONAL_ACCESS_TOKEN }}
           VSIX: ${{ steps.download.outputs.vsix }}
           DRY_RUN: ${{ github.event.inputs.dry-run || 'false' }}
         run: |
@@ -144,20 +145,15 @@ jobs:
             exit 1
           fi
           if [ "$DRY_RUN" = "true" ]; then
-            echo "::notice::DRY RUN — would vsce publish --packagePath $VSIX --skip-duplicate"
+            echo "::notice::DRY RUN — would vsce publish --packagePath $VSIX --oidc --skip-duplicate"
             exit 0
           fi
-          if [ -z "${VSCE_PERSONAL_ACCESS_TOKEN:-}" ]; then
-            echo "::error::VSCE_PERSONAL_ACCESS_TOKEN is not set"
-            exit 1
-          fi
-          export VSCE_PAT="$VSCE_PERSONAL_ACCESS_TOKEN"
 
           attempt=1
           max_attempts=3
           while true; do
             echo "::notice::vsce publish attempt ${attempt}/${max_attempts} for ${{ matrix.target }}"
-            if npx @vscode/vsce publish --packagePath "$VSIX" --skip-duplicate; then
+            if npx @vscode/vsce publish --packagePath "$VSIX" --oidc --skip-duplicate; then
               echo "::notice::Published ${{ matrix.target }} to VS Code Marketplace"
               exit 0
             fi
