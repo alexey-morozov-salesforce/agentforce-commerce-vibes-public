@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 import time
 from urllib.parse import urlsplit
@@ -40,7 +41,7 @@ def marketplace(stable, version):
     extension, = result["results"][0]["extensions"]
     require(extension["publisher"]["publisherName"] == "salesforce" and
             extension["extensionName"] == NAME, "Unexpected Marketplace listing")
-    released = []
+    stable_targets = set()
     found = {}
     for row in extension["versions"]:
         current = row["version"]
@@ -48,14 +49,17 @@ def marketplace(stable, version):
         preview = any(p["key"] == "Microsoft.VisualStudio.Code.PreRelease" and
                       str(p.get("value", "")).lower() == "true" for p in row.get("properties") or [])
         if not preview:
-            released.append(current)
+            require(numeric(current) <= numeric(stable), "Marketplace stable changed")
+            if current == stable:
+                stable_targets.add(row.get("targetPlatform"))
         if current == version:
             target = row["targetPlatform"]
             require(preview and target in TARGETS and target not in found,
                     f"Wrong channel or unexpected Marketplace target {target}")
             asset, = [f for f in row["files"] if f["assetType"] == "Microsoft.VisualStudio.Services.VSIXPackage"]
             found[target] = asset["source"]
-    require(max(released, key=numeric) == stable, "Marketplace stable changed")
+    missing = TARGETS - stable_targets
+    require(not missing, f"Marketplace stable changed or missing for {sorted(missing)}")
     return found
 
 
@@ -98,6 +102,13 @@ def plan(registry, stable, version, hashes, wait=False):
             break
     else:
         raise SystemExit(f"{registry} not fully visible yet. Retry after indexing.")
+    verify(registry, found, hashes)
+    missing = sorted(TARGETS - found.keys())
+    print(f"{registry}: verified {sorted(found)}, missing {missing}", flush=True)
+    return missing
+
+
+def verify(registry, found, hashes):
     for target, url in found.items():
         host = urlsplit(url)
         require(host.scheme == "https" and (host.hostname in
@@ -107,16 +118,39 @@ def plan(registry, stable, version, hashes, wait=False):
         with urlopen(url, timeout=120) as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         require(digest == hashes[target], f"{registry} {target} bytes differ. Stop.")
-    missing = sorted(TARGETS - found.keys())
-    print(f"{registry}: verified {sorted(found)}, missing {missing}", flush=True)
-    return missing
+
+
+def reconcile(registry, stable, version, hashes, file):
+    """A failed CLI call may have committed. Never resend or trust a duplicate alone."""
+    require(set(hashes) == TARGETS and numeric(version) > numeric(stable), "Invalid Preview marker")
+    names = {f"{NAME}-{target}-{version}.vsix": target for target in TARGETS}
+    target = names.get(Path(file).name)
+    require(target, "Unknown Preview package")
+    query = {"vscode": marketplace, "openvsx": openvsx}[registry]
+    for attempt in range(7):
+        if attempt:
+            time.sleep(20)
+        found = query(stable, version)
+        if target in found:
+            verify(registry, {target: found[target]}, hashes)
+            print(f"{registry} {target}: verified Preview after upload error")
+            return
+    raise SystemExit(f"{registry} {target}: upload unconfirmed. Retry after indexing.")
 
 
 if __name__ == "__main__":
-    registry, phase, stable_tag, tag = sys.argv[1:]
+    registry, phase, stable_tag, tag, *args = sys.argv[1:]
     version = tag.removeprefix("preview-v")
     hashes = json.loads(os.environ["HASHES"])
-    missing = plan(registry, stable_tag.removeprefix("v"), version, hashes, phase == "after")
+    stable = stable_tag.removeprefix("v")
+    if phase == "reconcile":
+        # Bound total wall time, including registry requests, on the Linux runner.
+        signal.alarm(240)
+        file, = args
+        reconcile(registry, stable, version, hashes, file)
+        sys.exit(0)
+    require(phase in {"before", "after"} and not args, "Invalid registry operation")
+    missing = plan(registry, stable, version, hashes, phase == "after")
     if phase == "before":
         directory = Path(os.environ["RUNNER_TEMP"])
         paths = [str(directory / "preview" / f"{NAME}-{target}-{version}.vsix") for target in missing]

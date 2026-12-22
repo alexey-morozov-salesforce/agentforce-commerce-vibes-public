@@ -71,7 +71,10 @@ jobs:
           set -euo pipefail
           while IFS= read -r file <&3; do
             test "$(curl -fsS "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" | jq -er .tag_name)" = "$STABLE"
-            npx --yes @vscode/vsce publish --packagePath "$file" --pre-release --oidc
+            if ! npx --yes @vscode/vsce publish --packagePath "$file" --pre-release --oidc; then
+              echo "::warning::Upload failed. Checking for an accepted Preview before continuing."
+              python3 .github/scripts/check-registry.py vscode reconcile "$STABLE" "$TAG" "$file"
+            fi
           done 3< "$RUNNER_TEMP/pending"
       - name: Confirm registry channels after publishing
         env:
