@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import io
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 from textwrap import dedent
@@ -12,6 +13,22 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("registry", Path(__file__).with_name("check-registry.py"))
 registry = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(registry)
+
+
+class PublisherConcurrency(unittest.TestCase):
+    def test_shared_workflow_queue_for_both_channels_and_stores(self):
+        # A per-job lock would let other runs start between matrix targets.
+        directory = Path(__file__).resolve().parents[1] / "workflows"
+        for store in ("vscode", "openvsx"):
+            with self.subTest(store=store):
+                workflow = (directory / f"publish-{store}.yml").read_text()
+                header = workflow.split("\njobs:", 1)[0]
+                self.assertIn("  workflow_dispatch:", header)
+                self.assertIn(f"types: [commerce-preview-{store}]", header)
+                block, = re.findall(r"^concurrency:\n((?:  .+\n)+)", header, re.MULTILINE)
+                settings = dict(line.strip().split(": ", 1) for line in block.splitlines())
+                self.assertEqual(settings, {"group": "commerce-vibes-marketplace-publish",
+                                            "queue": "max", "cancel-in-progress": "false"})
 
 
 class MarketplaceStable(unittest.TestCase):

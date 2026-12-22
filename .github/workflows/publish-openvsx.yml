@@ -1,7 +1,7 @@
 name: Publish to OpenVSX
 
 # Publishes to OpenVSX Registry. Triggered by workflow_dispatch from publish-on-merge.yml
-# after a release PR is merged and human-approved. Runs in parallel with publish-vscode.yml.
+# after a release PR is merged and human-approved.
 
 run-name: ${{ github.event_name == 'repository_dispatch' && format('Preview {0}', github.event.client_payload.request) || github.workflow }}
 on:
@@ -19,8 +19,11 @@ on:
         default: false
         type: boolean
 
+# Both stores and both channels share one queue for the entire upload matrix.
+# Keep waiting runs when another publisher arrives.
 concurrency:
-  group: publish-openvsx-${{ github.event_name == 'repository_dispatch' && 'preview-only' || github.event.inputs.tag || github.ref }}
+  group: commerce-vibes-marketplace-publish
+  queue: max
   cancel-in-progress: false
 
 permissions:

@@ -20,9 +20,11 @@ on:
         default: false
         type: boolean
 
-# Serialize publishes of the SAME tag; never cancel an in-flight upload
+# Both stores and both channels share one queue for the entire upload matrix.
+# Keep waiting runs when another publisher arrives.
 concurrency:
-  group: publish-vscode-${{ github.event_name == 'repository_dispatch' && 'preview-only' || github.event.inputs.tag || github.ref }}
+  group: commerce-vibes-marketplace-publish
+  queue: max
   cancel-in-progress: false
 
 permissions:
