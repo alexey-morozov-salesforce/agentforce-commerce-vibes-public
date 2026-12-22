@@ -3,7 +3,10 @@ name: Publish to OpenVSX
 # Publishes to OpenVSX Registry. Triggered by workflow_dispatch from publish-on-merge.yml
 # after a release PR is merged and human-approved. Runs in parallel with publish-vscode.yml.
 
+run-name: ${{ github.event_name == 'repository_dispatch' && format('Preview {0}', github.event.client_payload.request) || github.workflow }}
 on:
+  repository_dispatch:
+    types: [commerce-preview-openvsx]
   workflow_dispatch:
     inputs:
       tag:
@@ -17,14 +20,64 @@ on:
         type: boolean
 
 concurrency:
-  group: publish-openvsx-${{ github.event.inputs.tag || github.ref }}
+  group: publish-openvsx-${{ github.event_name == 'repository_dispatch' && 'preview-only' || github.event.inputs.tag || github.ref }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  preview:
+    name: Publish verified Preview
+    if: >-
+      github.event_name == 'repository_dispatch' &&
+      github.repository == 'forcedotcom/agentforce-commerce-vibes-public' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.sender.login == 'agentforce-vibes-release-publisher[bot]' &&
+      github.actor == 'agentforce-vibes-release-publisher[bot]' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    environment: publish
+    permissions:
+      contents: write # GitHub draft releases require push access
+      id-token: write
+    env:
+      TAG: ${{ github.event.client_payload.tag }}
+      HASHES: ${{ toJSON(github.event.client_payload.hashes) }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+        with:
+          node-version: ${{ vars.NODE_VERSION || 'lts/*' }}
+      - name: Verify all Preview assets before any upload
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_STABLE: ${{ github.event.client_payload.stable }}
+          DRAFT_ID: ${{ github.event.client_payload.draft_id }}
+        run: bash .github/scripts/prepare-preview.sh
+      - name: Verify existing packages and list only missing targets
+        env:
+          STABLE: ${{ steps.gate.outputs.stable }}
+        run: python3 .github/scripts/check-registry.py openvsx before "$STABLE" "$TAG"
+      - name: Publish verified Preview files using this workflow identity
+        env:
+          STABLE: ${{ steps.gate.outputs.stable }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r file <&3; do
+            test "$(curl -fsS "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" | jq -er .tag_name)" = "$STABLE"
+            npx --yes ovsx publish "$file" --trusted-publishing
+          done 3< "$RUNNER_TEMP/pending"
+      - name: Confirm registry channels after publishing
+        env:
+          STABLE: ${{ steps.gate.outputs.stable }}
+        run: python3 .github/scripts/check-registry.py openvsx after "$STABLE" "$TAG"
+
   publish:
+    if: github.event_name == 'workflow_dispatch'
     name: Publish VSIX to OpenVSX (${{ matrix.target }})
     runs-on: ubuntu-latest
     environment: publish
@@ -61,7 +114,7 @@ jobs:
           if [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           else
-            TAG=$(gh release list --repo "$THIS_REPO" --limit 1 --json tagName --jq '.[0].tagName')
+            TAG=$(gh release list --repo "$THIS_REPO" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')
           fi
           if [ -z "$TAG" ]; then
             echo "::error::Could not resolve a release tag to publish"
